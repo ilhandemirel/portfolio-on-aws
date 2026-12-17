@@ -1,0 +1,20 @@
+# Deploy:   npx wrangler@4 deploy
+# Secrets:  npx wrangler@4 secret put GH_TOKEN
+#           npx wrangler@4 secret put HEARTBEAT_TOKEN
+name = "failover-watchdog"
+main = "worker.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = false
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[observability]
+enabled = true
+
+[vars]
+SITE_URL = "https://example.com"
+AWS_URL = "https://dxxxxxxxxxxxxx.cloudfront.net"
+VERCEL_URL = "https://your-project.vercel.app"
+HEALTH_PATH = "/api/health"
+GH_REPO = "owner/repo"

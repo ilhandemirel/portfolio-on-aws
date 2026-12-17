@@ -1,0 +1,54 @@
+# Copy to .github/workflows/watchdog.yml in the repository that owns the site
+# (the Worker starts it by that file name). Needs two labels: failover, outage.
+name: watchdog
+
+on:
+  workflow_dispatch: # started by the Cloudflare Worker, or by hand
+  schedule:
+    - cron: "13,43 * * * *" # backup only: GitHub runs scheduled jobs when it feels like it
+
+permissions:
+  contents: read
+  issues: write
+  id-token: write # short-lived AWS credentials through OIDC, for the alert e-mail
+
+concurrency:
+  group: watchdog # two runs must never edit DNS at once
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - id: wd
+        run: node src/watchdog.mjs
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+          AWS_URL: ${{ vars.AWS_URL }}
+          VERCEL_URL: ${{ vars.VERCEL_URL }}
+          CF_ZONE_NAME: ${{ vars.CF_ZONE_NAME }}
+          HOSTING_TARGETS: ${{ vars.HOSTING_TARGETS }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          HEARTBEAT_TOKEN: ${{ secrets.HEARTBEAT_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+
+      # Second channel. AWS may be the very thing that is down, so these steps are allowed to fail.
+      - if: always() && steps.wd.outputs.alert_subject != ''
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.ALERT_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - if: always() && steps.wd.outputs.alert_subject != ''
+        continue-on-error: true
+        env:
+          SUBJECT: ${{ steps.wd.outputs.alert_subject }}
+          MESSAGE: ${{ steps.wd.outputs.alert_message }}
+          TOPIC: ${{ vars.ALERT_TOPIC_ARN }}
+        run: aws sns publish --topic-arn "$TOPIC" --subject "$SUBJECT" --message "$MESSAGE"

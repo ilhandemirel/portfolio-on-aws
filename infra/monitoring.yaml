@@ -1,0 +1,96 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Watches the watchdog. Turns heartbeat log lines into metrics, alarms when they
+  stop, and lets one GitHub repository publish alerts through OIDC (no AWS keys).
+  Deploy in the region of the API's Lambda function.
+
+Parameters:
+  LogGroupName:
+    Type: String
+    Description: Log group of the Lambda that serves /api/heartbeat, e.g. /aws/lambda/my-api
+  AlertEmail:
+    Type: String
+    Description: Receives the alarms (confirm the subscription e-mail)
+  GitHubRepo:
+    Type: String
+    Description: owner/repo that runs the watchdog workflow
+  GitHubOidcProviderArn:
+    Type: String
+    Description: ARN of the account's token.actions.githubusercontent.com identity provider
+
+Resources:
+  Alerts:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  BeatMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref LogGroupName
+      FilterPattern: '"WATCHDOG_BEAT"'
+      MetricTransformations:
+        # No DefaultValue: silence must stay "missing data", which the alarm treats as a failure.
+        - { MetricNamespace: Failover, MetricName: WatchdogBeat, MetricValue: "1" }
+
+  ProblemMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref LogGroupName
+      FilterPattern: '"WATCHDOG_PROBLEM"'
+      MetricTransformations:
+        - { MetricNamespace: Failover, MetricName: WatchdogProblem, MetricValue: "1", DefaultValue: 0 }
+
+  WatchdogSilent:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: No watchdog heartbeat for 20 minutes. If the site went down now, nobody would notice.
+      Namespace: Failover
+      MetricName: WatchdogBeat
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 4
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref Alerts]
+
+  WatchdogCannotAct:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The Worker has not reached GitHub for 15 minutes (expired token, disabled workflow). Failover would not start.
+      Namespace: Failover
+      MetricName: WatchdogProblem
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 3
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Alerts]
+
+  WatchdogAlertRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Federated: !Ref GitHubOidcProviderArn }
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubRepo}:ref:refs/heads/main"
+      Policies:
+        - PolicyName: publish-alerts
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - { Effect: Allow, Action: sns:Publish, Resource: !Ref Alerts }
+
+Outputs:
+  AlertTopicArn: { Value: !Ref Alerts }
+  AlertRoleArn: { Value: !GetAtt WatchdogAlertRole.Arn }

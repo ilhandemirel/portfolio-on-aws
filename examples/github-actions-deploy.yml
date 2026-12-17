@@ -1,0 +1,49 @@
+# Every push to main publishes the site and the API. No AWS keys are stored anywhere:
+# GitHub signs a short-lived token and the role trusts only this repository's main branch
+# (infra/policies/github-deploy-trust.json).
+name: deploy
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      BUCKET: ${{ vars.BUCKET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check # lint, types, tests: nothing ships unless they pass
+      - run: npm run build
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # Hashed assets first and cached for a year, then the HTML that points to them, never cached.
+      # The other order would serve pages whose scripts do not exist yet.
+      - run: aws s3 sync dist/assets "s3://$BUCKET/assets" --cache-control "public, max-age=31536000, immutable"
+      - run: aws s3 sync dist "s3://$BUCKET" --exclude "assets/*" --cache-control no-cache
+      - run: aws cloudfront create-invalidation --distribution-id "${{ vars.DISTRIBUTION_ID }}" --paths "/*"
+
+      - run: node scripts/package-lambda.mjs
+      - run: |
+          aws lambda update-function-code --function-name "${{ vars.FUNCTION }}" --zip-file fileb://dist-lambda/api.zip --query LastUpdateStatus
+          aws lambda wait function-updated --function-name "${{ vars.FUNCTION }}"
+
+      - run: node scripts/smoke.mjs # looks at the live site from outside; a failure turns the run red

@@ -1,0 +1,14 @@
+{
+  "name": "portfolio-on-aws",
+  "version": "1.0.0",
+  "private": true,
+  "description": "How ilhandemirel.com runs: static hosting on AWS with automatic failover to Vercel",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "demo": "node demo/simulate.mjs",
+    "check": "node --env-file=.env src/watchdog.mjs --dry-run"
+  }
+}
